@@ -5,7 +5,7 @@
     <!-- 'none' for everything but this script and the two font files: the browser itself refuses any upload -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'sha256-McdysQckYKhrtpQ0y7Ldh9/xMQPwXqCcQEdi26kJJmM='; style-src 'unsafe-inline'; img-src data:; font-src 'self'; base-uri 'none'; form-action 'none'"
+      content="default-src 'none'; script-src 'sha256-sBBlmfBBunUdHsSQeKO7DyBmSFPDnyO4mzhlHfJpcsQ='; style-src 'unsafe-inline'; img-src data:; font-src 'self'; base-uri 'none'; form-action 'none'"
     />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="referrer" content="no-referrer" />
@@ -167,8 +167,12 @@
         flex: 1 1 auto;
         min-height: 0;
         overflow-y: auto;
+        scroll-padding-top: 26px; /* the title that stays on top */
       }
       .ms-title {
+        position: sticky;
+        top: 0;
+        background: var(--card);
         padding: 6px 10px 2px;
         font-size: 12px;
         color: var(--muted);
@@ -327,6 +331,48 @@
       .sheet th {
         font-weight: 600;
         color: var(--muted);
+      }
+      /* cells that work like Excel (cell-grid.ts): one textarea over the active cell, unseen until it is typed in */
+      .cell-grid {
+        position: relative;
+      }
+      .cell-grid > table {
+        user-select: none;
+        -webkit-user-select: none;
+        cursor: cell;
+      }
+      .grid-editor {
+        position: absolute;
+        padding: 3px 6px;
+        border-radius: 0;
+        overflow: hidden;
+        resize: none;
+        white-space: nowrap;
+        opacity: 0;
+        pointer-events: none;
+      }
+      .cell-grid.editing .grid-editor {
+        opacity: 1;
+        pointer-events: auto;
+        min-width: 8em;
+        z-index: 1;
+      }
+      .dd.grid-picker {
+        position: absolute;
+        z-index: 6; /* its list goes over the bars that stay in view */
+      }
+      .grid-picker,
+      .grid-picker .dd-button {
+        min-width: max-content;
+      }
+      .ms.grid-picker,
+      .ms.grid-picker .dd-button {
+        min-width: 8em;
+      }
+      .grid-picker .dd-button {
+        height: 100%;
+        padding: 3px 6px;
+        border-radius: 0;
       }
       .icon {
         display: inline-flex;
@@ -673,14 +719,6 @@
           margin-left: auto;
         }
       }
-      .form-grid {
-        position: relative;
-      }
-      .form-grid table {
-        user-select: none;
-        -webkit-user-select: none;
-        cursor: cell;
-      }
       /* always at hand, however far down the page */
       .history {
         position: sticky;
@@ -746,45 +784,11 @@
       .form-grid td.lacking {
         box-shadow: inset 0 0 0 1.5px var(--warn);
       }
-      .grid-editor {
-        position: absolute;
-        padding: 3px 6px;
-        font-size: 31px;
-        border-radius: 0;
-      }
-      .dd.grid-picker {
-        position: absolute;
-        z-index: 6; /* its list goes over the two bars */
-        font-size: 31px;
-      }
-      .grid-picker,
-      .grid-picker .dd-button {
-        min-width: max-content;
-      }
-      .ms.grid-picker,
-      .ms.grid-picker .dd-button {
-        min-width: 8em;
-      }
       .dd-label.dd-placeholder {
         white-space: nowrap;
       }
-      .grid-picker .dd-button {
-        height: 100%;
-        padding: 3px 6px;
-        border-radius: 0;
-      }
-      .grid-editor {
-        overflow: hidden;
-        resize: none;
-        white-space: nowrap;
-        opacity: 0;
-        pointer-events: none;
-      }
-      .form-grid.editing .grid-editor {
-        opacity: 1;
-        pointer-events: auto;
-        min-width: 8em;
-        z-index: 1;
+      .dd.grid-picker {
+        font-size: 31px;
       }
     </style>
   </head>
@@ -1479,6 +1483,393 @@ function pasteTable(rows, cols, table, at, types, blank) {
     });
   });
   return { rows: body.length, columns: target.filter(Boolean).length, errors };
+}
+
+// src/cell-grid.ts
+function cellGrid(o, start) {
+  let from = start?.from ?? null;
+  let to = start?.to ?? null;
+  let editing = false;
+  let dragging = false;
+  const { host, table } = o;
+  host.classList.add("cell-grid");
+  const editor = h("textarea", {
+    class: "grid-editor",
+    rows: 1,
+    tabindex: start ? "0" : "-1",
+    autocomplete: "off",
+    autocapitalize: "off",
+    spellcheck: "false"
+  });
+  editor.hidden = !start;
+  host.append(editor);
+  const area = () => from && to ? {
+    top: Math.min(from.row, to.row),
+    bottom: Math.max(from.row, to.row),
+    left: Math.min(from.col, to.col),
+    right: Math.max(from.col, to.col)
+  } : null;
+  const selectedText = () => {
+    const a = area();
+    if (!a)
+      return "";
+    const span = (x, y) => Array.from({ length: y - x + 1 }, (_, i) => x + i);
+    return tableText(span(a.top, a.bottom).map((row) => span(a.left, a.right).map((col) => o.text({ row, col }))));
+  };
+  function place() {
+    const active = from && o.td(from);
+    editor.hidden = !active;
+    if (!from || !active)
+      return;
+    const [cell, box] = [active.getBoundingClientRect(), host.getBoundingClientRect()];
+    const { font, textAlign } = getComputedStyle(active);
+    Object.assign(editor.style, {
+      left: `${cell.left - box.left - host.clientLeft + host.scrollLeft}px`,
+      top: `${cell.top - box.top - host.clientTop + host.scrollTop}px`,
+      width: `${cell.width}px`,
+      height: `${cell.height}px`,
+      font,
+      textAlign
+    });
+    editor.setAttribute("aria-label", o.label(from));
+    if (editing)
+      return;
+    editor.value = selectedText();
+    if (document.activeElement === editor)
+      editor.select();
+  }
+  function paint() {
+    o.paint(area(), from, !dragging);
+    place();
+  }
+  const focus = () => {
+    if (!from)
+      return;
+    const e = o.editor(from);
+    editor.inputMode = editing ? e.kind === "text" && e.int ? "numeric" : "text" : "none";
+    editor.focus({ preventScroll: true });
+    if (!editing)
+      editor.select();
+  };
+  const clamp = ({ row, col }) => {
+    const { rows, cols } = o.size();
+    return {
+      row: Math.max(Math.min(row, rows - 1), 0),
+      col: Math.max(Math.min(col, cols - 1), 0)
+    };
+  };
+  const select = (a, b = a, scroll = true) => {
+    from = clamp(a);
+    to = clamp(b);
+    paint();
+    if (scroll)
+      o.td(to)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  };
+  const release = () => {
+    from = to = null;
+    paint();
+  };
+  const setEditing = (on) => {
+    editing = on;
+    host.classList.toggle("editing", on);
+  };
+  const startEdit = () => {
+    if (!from)
+      return;
+    const e = o.editor(from);
+    if (e.kind === "none")
+      return o.refused(e.why);
+    if (e.kind === "tick")
+      return tick();
+    if (e.kind === "one")
+      return pickOne(from, e);
+    if (e.kind === "many")
+      return pickMany(from, e);
+    setEditing(true);
+    editor.value = o.text(from);
+    to = from;
+    paint();
+    focus();
+    editor.setSelectionRange(editor.value.length, editor.value.length);
+  };
+  const endEdit = (save) => {
+    if (!editing || !from)
+      return;
+    setEditing(false);
+    if (save && editor.value.trim() !== o.text(from))
+      o.write(from, editor.value);
+    paint();
+  };
+  function overCell(picker) {
+    const { left, top, width, height } = editor.style;
+    picker.classList.add("grid-picker");
+    Object.assign(picker.style, { left, top, width, height });
+    host.append(picker);
+    let gone = false;
+    return () => {
+      if (gone)
+        return false;
+      gone = true;
+      picker.remove();
+      return true;
+    };
+  }
+  function pickOne(at, e) {
+    const select = h("select", { "aria-label": o.label(at) }, ...e.options.map((v) => h("option", { value: v.value }, v.text)));
+    select.value = e.value;
+    const picker = dropdown(select);
+    const remove = overCell(picker);
+    const close = () => void (remove() && focus());
+    select.onchange = () => {
+      const text = select.selectedOptions[0]?.value ?? "";
+      close();
+      o.write(at, text);
+      paint();
+    };
+    const closeIfShut = () => picker.classList.contains("dd-open") || close();
+    picker.addEventListener("click", closeIfShut);
+    picker.addEventListener("keydown", (ev) => {
+      if (ev.key === "Tab")
+        ev.preventDefault();
+      if (["Escape", "Enter", " ", "Tab"].includes(ev.key))
+        queueMicrotask(closeIfShut);
+    }, true);
+    picker.addEventListener("focusout", (ev) => {
+      if (!(ev.relatedTarget instanceof Node && picker.contains(ev.relatedTarget)))
+        remove();
+    });
+    const button = picker.querySelector("button");
+    button?.focus({ preventScroll: true });
+    button?.click();
+  }
+  function pickMany(at, e) {
+    let text = null;
+    const picker = e.picker({
+      label: o.label(at),
+      onChange: (t) => text = t,
+      onClose: () => {
+        if (!remove())
+          return;
+        focus();
+        if (text !== null && text !== o.text(at)) {
+          o.write(at, text);
+          paint();
+        }
+      }
+    });
+    const remove = overCell(picker);
+    picker.addEventListener("keydown", (ev) => {
+      if (ev.key === "Tab")
+        ev.preventDefault();
+    });
+    picker.querySelector("button")?.click();
+  }
+  const tick = () => {
+    const a = area();
+    if (a)
+      o.tick(a);
+    paint();
+    focus();
+  };
+  const clear = () => {
+    const a = area();
+    if (a)
+      o.clear(a);
+    paint();
+    focus();
+  };
+  const paste = (text) => {
+    const a = area();
+    if (!a)
+      return;
+    const cells = parseTable(text);
+    const filled = cells.length === 1 && cells[0].length === 1 ? Array.from({ length: a.bottom - a.top + 1 }, () => Array.from({ length: a.right - a.left + 1 }, () => cells[0][0])) : cells;
+    const done = o.paste(a, filled);
+    if (done)
+      select({ row: done.top, col: done.left }, { row: done.bottom, col: done.right });
+    else
+      paint();
+    focus();
+  };
+  const move = (dRow, dCol, extend = false) => {
+    if (!from || !to)
+      return;
+    if (extend)
+      return select(from, { row: to.row + dRow, col: to.col + dCol });
+    select({ row: from.row + dRow, col: from.col + dCol });
+    focus();
+  };
+  const tab = (by) => {
+    if (!from)
+      return;
+    const { cols } = o.size();
+    const n = from.row * cols + from.col + by;
+    select({ row: Math.floor(n / cols), col: (n % cols + cols) % cols });
+    focus();
+  };
+  const ARROWS = {
+    ArrowUp: [-1, 0],
+    ArrowDown: [1, 0],
+    ArrowLeft: [0, -1],
+    ArrowRight: [0, 1]
+  };
+  editor.onkeydown = (e) => {
+    if (e.isComposing || !from)
+      return;
+    const { key } = e;
+    const command = e.ctrlKey || e.metaKey;
+    const { rows, cols, filled } = o.size();
+    const done = (f) => {
+      e.preventDefault();
+      f();
+    };
+    if (key === "Enter")
+      return done(() => (endEdit(true), move(e.shiftKey ? -1 : 1, 0)));
+    if (key === "Tab") {
+      const last = from.row === rows - 1 && from.col === cols - 1;
+      if (e.shiftKey ? !from.row && !from.col : last)
+        return endEdit(true);
+      return done(() => (endEdit(true), tab(e.shiftKey ? -1 : 1)));
+    }
+    if (editing) {
+      if (key === "Escape")
+        done(() => (endEdit(false), focus()));
+      return;
+    }
+    if (key === "Escape" && o.escapes)
+      return done(release);
+    if (command && key.toLowerCase() === "a")
+      return done(() => select({ row: 0, col: 0 }, { row: Math.max(filled - 1, 0), col: cols - 1 }, false));
+    const arrow = ARROWS[key];
+    if (arrow)
+      return done(() => move(...arrow, e.shiftKey));
+    if (key === "F2")
+      return done(startEdit);
+    if (key === "Delete" || key === "Backspace")
+      return done(clear);
+    if (key === " " && o.editor(from).kind === "tick")
+      return done(tick);
+  };
+  editor.oninput = () => {
+    if (editing || !from)
+      return;
+    const e = o.editor(from);
+    if (e.kind === "none") {
+      o.refused(e.why);
+      return paint();
+    }
+    setEditing(true);
+    to = from;
+    paint();
+    editor.inputMode = "text";
+  };
+  const copy = (e) => {
+    e.preventDefault();
+    e.clipboardData?.setData("text/plain", selectedText());
+  };
+  editor.oncopy = (e) => {
+    if (!editing)
+      copy(e);
+  };
+  editor.oncut = (e) => {
+    if (editing)
+      return;
+    copy(e);
+    clear();
+  };
+  editor.onpaste = (e) => {
+    const text = e.clipboardData?.getData("text/plain") ?? "";
+    if (editing && !/[\t\n]/.test(text))
+      return;
+    e.preventDefault();
+    endEdit(false);
+    if (text)
+      paste(text);
+  };
+  editor.onblur = () => {
+    endEdit(true);
+    host.classList.remove("focused");
+  };
+  editor.onfocus = () => host.classList.add("focused");
+  const placeOf = (target) => target instanceof Element && !target.closest("button, a, input, select") ? o.placeOf(target) : null;
+  const press = (at, extend) => {
+    endEdit(true);
+    const { cols, filled } = o.size();
+    const end = {
+      row: at.head === "col" ? Math.max(filled - 1, 0) : at.row,
+      col: at.head === "row" ? cols - 1 : at.col
+    };
+    select(extend && from ? from : at, end, false);
+    focus();
+  };
+  const endDrag = () => {
+    dragging = false;
+    document.removeEventListener("pointerup", endDrag);
+    paint();
+  };
+  table.addEventListener("pointerdown", (e) => {
+    if (e.pointerType !== "mouse" || e.button)
+      return;
+    const at = placeOf(e.target);
+    if (!at)
+      return;
+    e.preventDefault();
+    dragging = !at.head;
+    if (dragging)
+      document.addEventListener("pointerup", endDrag);
+    press(at, e.shiftKey);
+  });
+  table.addEventListener("mousedown", (e) => {
+    if (placeOf(e.target))
+      e.preventDefault();
+  });
+  table.addEventListener("pointermove", (e) => {
+    if (!dragging || !from || !to)
+      return;
+    if (!(e.buttons & 1))
+      return endDrag();
+    const target = document.elementFromPoint(e.clientX, e.clientY);
+    const at = target && o.placeOf(target);
+    if (at && !at.head && (at.row !== to.row || at.col !== to.col))
+      select(from, at, false);
+  });
+  editor.addEventListener("pointermove", (e) => {
+    if (dragging && e.buttons & 1 && from)
+      select(from, from, false);
+  });
+  table.addEventListener("dblclick", (e) => {
+    const at = placeOf(e.target);
+    if (at && !at.head)
+      startEdit();
+  });
+  editor.ondblclick = () => {
+    if (!editing)
+      startEdit();
+  };
+  let tapped = false;
+  table.addEventListener("pointerup", (e) => tapped = e.pointerType !== "mouse");
+  table.addEventListener("click", (e) => {
+    if (!tapped)
+      return;
+    tapped = false;
+    const at = placeOf(e.target);
+    if (!at)
+      return;
+    const again = !at.head && host.classList.contains("focused") && at.row === from?.row && at.col === from.col;
+    if (again)
+      startEdit();
+    else
+      press(at, false);
+  });
+  new ResizeObserver(place).observe(table);
+  return {
+    paint,
+    focus,
+    select,
+    endEdit,
+    release,
+    selection: () => from && to ? { from, to } : null
+  };
 }
 
 // node_modules/fflate/esm/browser.js
@@ -2381,7 +2772,8 @@ function multiselect(opts) {
     if (!item)
       return;
     value = has(item.value) ? value.filter((x) => key(x) !== key(item.value)) : [...value, item.value];
-    item.el.setAttribute("aria-selected", String(has(item.value)));
+    for (const x of items)
+      x.el.setAttribute("aria-selected", String(has(x.value)));
     paint();
     opts.onChange([...value]);
     if (isOpen() && button.isConnected)
@@ -26983,27 +27375,11 @@ var MIN_ROWS = 6;
 var LONG = 20;
 function formGrid(o) {
   const { cols, rows } = o;
-  let from = { row: 0, col: 0 };
-  let to = { row: 0, col: 0 };
-  let editing = false;
+  let grid = null;
   const table = h("table", { role: "grid", "aria-label": o.title, "aria-multiselectable": "true" });
-  const editor = h("textarea", {
-    class: "grid-editor",
-    rows: 1,
-    autocomplete: "off",
-    autocapitalize: "off",
-    spellcheck: "false"
-  });
-  const sheet = h("div", { class: "sheet edit-sheet form-grid" }, table, editor);
+  const sheet = h("div", { class: "sheet edit-sheet form-grid" }, table);
   const count = () => Math.max(rows.length + SPARE, MIN_ROWS);
-  const area = () => ({
-    top: Math.min(from.row, to.row),
-    bottom: Math.max(from.row, to.row),
-    left: Math.min(from.col, to.col),
-    right: Math.max(from.col, to.col)
-  });
   const textOf = (row, col) => formValue(cols[col], rows[row]?.[cols[col].key]);
-  const td = ({ row, col }) => table.tBodies[0]?.rows[row]?.cells[col + 1];
   const change = (edit) => {
     const before = JSON.stringify(rows);
     edit();
@@ -27025,393 +27401,132 @@ function formGrid(o) {
       "aria-label": `刪除${o.title}第 ${row + 1} 列`,
       onClick: () => removeRow(row)
     }, icon("trash")) : null), ...cols.map((c, col) => h("td", { role: "gridcell", class: c.bool ? "c" : c.width >= LONG ? "long" : "" }, textOf(row, col)))))));
-    paint();
+    grid?.paint();
   }
-  function paint() {
-    const a = area();
-    [...table.tBodies[0]?.rows ?? []].forEach((tr, row) => [...tr.cells].forEach((cell, i) => {
-      if (!i)
-        return;
-      const on = row >= a.top && row <= a.bottom && i - 1 >= a.left && i - 1 <= a.right;
-      cell.classList.toggle("on", on);
-      cell.classList.toggle("lacking", o.lacking(row, cols[i - 1].key));
-      cell.setAttribute("aria-selected", String(on));
-      cell.classList.toggle("active", row === from.row && i - 1 === from.col);
-    }));
-    const active = td(from);
-    if (!active)
+  const paintCells = (a, active) => [...table.tBodies[0]?.rows ?? []].forEach((tr, row) => [...tr.cells].forEach((cell, i) => {
+    if (!i)
       return;
-    Object.assign(editor.style, {
-      left: `${active.offsetLeft}px`,
-      top: `${active.offsetTop}px`,
-      width: `${active.offsetWidth}px`,
-      height: `${active.offsetHeight}px`
-    });
-    editor.setAttribute("aria-label", `${o.title}第 ${from.row + 1} 列 ${cols[from.col].label}`);
-    if (editing)
-      return;
-    editor.value = selectedText();
-    if (document.activeElement === editor)
-      editor.select();
-  }
-  const selectedText = () => {
-    const a = area();
-    const span = (x, y) => Array.from({ length: y - x + 1 }, (_, i) => x + i);
-    return tableText(span(a.top, a.bottom).map((row) => span(a.left, a.right).map((col) => textOf(row, col))));
-  };
-  const focus = () => {
-    editor.inputMode = editing ? cols[from.col].kind === "int" ? "numeric" : "text" : "none";
-    editor.focus({ preventScroll: true });
-    if (!editing)
-      editor.select();
-  };
-  const clamp = ({ row, col }) => ({
-    row: Math.min(Math.max(row, 0), count() - 1),
-    col: Math.min(Math.max(col, 0), cols.length - 1)
-  });
-  const select = (a, b = a, scroll = true) => {
-    from = clamp(a);
-    to = clamp(b);
-    paint();
-    if (scroll)
-      td(to)?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  };
-  const startEdit = (text) => {
-    const c = cols[from.col];
+    const on = !!a && row >= a.top && row <= a.bottom && i - 1 >= a.left && i - 1 <= a.right;
+    cell.classList.toggle("on", on);
+    cell.classList.toggle("lacking", o.lacking(row, cols[i - 1].key));
+    cell.setAttribute("aria-selected", String(on));
+    cell.classList.toggle("active", row === active?.row && i - 1 === active.col);
+  }));
+  const editorOf = ({ row, col }) => {
+    const c = cols[col];
+    const value = String(rows[row]?.[c.key] ?? "");
     if (c.bool)
-      return tick();
-    if (text === undefined && c.key === "passengers")
-      return pickPassengers(c);
+      return { kind: "tick" };
+    if (c.key === "passengers")
+      return { kind: "many", picker: (p) => passengerPicker({ ...p, value, names: o.names }) };
     const choices = c.key === "type" ? o.types : c.choices ?? [];
-    if (text === undefined && choices.length)
-      return pick(c, choices);
-    editing = true;
-    sheet.classList.add("editing");
-    if (text !== undefined)
-      editor.value = text;
-    to = from;
-    paint();
-    focus();
-    editor.setSelectionRange(editor.value.length, editor.value.length);
-  };
-  const endEdit = (save) => {
-    if (!editing)
-      return;
-    editing = false;
-    sheet.classList.remove("editing");
-    if (save) {
-      const c = cols[from.col];
-      const read = readCell(c, editor.value, o.types);
-      if ("error" in read)
-        o.note(`第 ${from.row + 1} 列：${read.error}`);
-      else {
-        o.note("");
-        if (read.value || rows[from.row])
-          change(() => setCell(rowAt(from.row), c.key, read.value));
-      }
-    }
-    draw();
-  };
-  function pick(c, choices) {
-    const value = String(rows[from.row]?.[c.key] ?? "");
-    const at = from;
-    const select = h("select", { "aria-label": editor.getAttribute("aria-label") }, ...["", ...new Set([...choices, value].filter(Boolean))].map((v) => h("option", { value: v }, v ? formValue(c, v) : "（未選）")));
-    select.value = value;
-    const picker = dropdown(select);
-    picker.classList.add("grid-picker");
-    picker.style.cssText = editor.style.cssText;
-    let gone = false;
-    const remove = () => {
-      if (gone)
-        return;
-      gone = true;
-      picker.remove();
+    if (!choices.length)
+      return { kind: "text", int: c.kind === "int" };
+    return {
+      kind: "one",
+      value,
+      options: ["", ...new Set([...choices, value].filter(Boolean))].map((v) => ({
+        value: v,
+        text: v ? formValue(c, v) : "（未選）"
+      }))
     };
-    const close = () => {
-      remove();
-      focus();
-    };
-    select.onchange = () => {
-      change(() => setCell(rowAt(at.row), c.key, select.value));
-      draw();
-      close();
-    };
-    const closeIfShut = () => picker.classList.contains("dd-open") || gone || close();
-    picker.addEventListener("click", closeIfShut);
-    picker.addEventListener("keydown", (e) => {
-      if (e.key === "Tab")
-        e.preventDefault();
-      if (["Escape", "Enter", " ", "Tab"].includes(e.key))
-        closeIfShut();
-    });
-    picker.addEventListener("focusout", (e) => {
-      if (!(e.relatedTarget instanceof Node && picker.contains(e.relatedTarget)))
-        remove();
-    });
-    sheet.append(picker);
-    const button = picker.querySelector("button");
-    button?.focus({ preventScroll: true });
-    button?.click();
-  }
-  function pickPassengers(c) {
-    const at = from;
-    let gone = false;
-    const picker = passengerPicker({
-      label: editor.getAttribute("aria-label") ?? c.label,
-      value: textOf(at.row, at.col),
-      names: o.names,
-      onChange: (text) => {
-        change(() => setCell(rowAt(at.row), c.key, text));
-        draw();
-        picker.style.cssText = editor.style.cssText;
-      },
-      onClose: () => {
-        if (gone)
-          return;
-        gone = true;
-        picker.remove();
-        focus();
-      }
-    });
-    picker.classList.add("grid-picker");
-    picker.style.cssText = editor.style.cssText;
-    picker.addEventListener("keydown", (e) => {
-      if (e.key === "Tab")
-        e.preventDefault();
-    });
-    sheet.append(picker);
-    picker.querySelector("button")?.click();
-  }
-  function tick() {
-    const a = area();
-    const cells = [];
-    for (let row = a.top;row <= a.bottom; row++)
-      for (let col = a.left;col <= a.right; col++)
-        if (cols[col].bool)
-          cells.push([row, cols[col].key]);
-    const on = !cells.every(([row, key]) => rows[row]?.[key]);
-    change(() => cells.forEach(([row, key]) => setCell(rowAt(row), key, on)));
-    draw();
-    focus();
-  }
-  const clear = () => {
-    const a = area();
-    change(() => {
-      for (const row of rows.slice(a.top, a.bottom + 1))
-        for (let col = a.left;col <= a.right; col++)
-          delete row[cols[col].key];
-    });
-    o.note("");
-    draw();
-    focus();
   };
-  const paste = (text) => {
-    const cells = parseTable(text);
-    const a = area();
-    const single = cells.length === 1 && cells[0].length === 1;
-    const filled = single ? Array.from({ length: a.bottom - a.top + 1 }, () => Array.from({ length: a.right - a.left + 1 }, () => cells[0][0])) : cells;
-    let done = { rows: 0, columns: 0, errors: [] };
-    change(() => {
-      done = pasteTable(rows, cols, filled, { row: a.top, col: a.left }, o.types, o.blank);
-    });
-    o.note(done.errors.length ? [`有 ${done.errors.length} 格沒有貼上：`, ...done.errors.slice(0, 10)].join(`
-`) : "");
-    draw();
-    if (done.rows)
-      select({ row: a.top, col: a.left }, { row: a.top + done.rows - 1, col: a.left + Math.max(done.columns, 1) - 1 });
-    focus();
-  };
-  const move = (dRow, dCol, extend = false) => {
-    if (extend)
-      return select(from, { row: to.row + dRow, col: to.col + dCol });
-    select({ row: from.row + dRow, col: from.col + dCol });
-    focus();
-  };
-  const tab = (by) => {
-    const n = from.row * cols.length + from.col + by;
-    select({
-      row: Math.floor(n / cols.length),
-      col: (n % cols.length + cols.length) % cols.length
-    });
-    focus();
-  };
-  const ARROWS = {
-    ArrowUp: [-1, 0],
-    ArrowDown: [1, 0],
-    ArrowLeft: [0, -1],
-    ArrowRight: [0, 1]
-  };
-  editor.onkeydown = (e) => {
-    if (e.isComposing)
-      return;
-    const command = e.ctrlKey || e.metaKey;
-    const key = e.key;
-    const done = (f) => {
-      e.preventDefault();
-      f();
-    };
-    if (key === "Enter")
-      return done(() => (endEdit(true), move(e.shiftKey ? -1 : 1, 0)));
-    if (key === "Tab") {
-      const last = from.row === count() - 1 && from.col === cols.length - 1;
-      if (e.shiftKey ? !from.row && !from.col : last)
-        return endEdit(true);
-      return done(() => (endEdit(true), tab(e.shiftKey ? -1 : 1)));
-    }
-    if (editing) {
-      if (key === "Escape")
-        done(() => (endEdit(false), focus()));
-      return;
-    }
-    if (command && key.toLowerCase() === "a")
-      return done(() => select({ row: 0, col: 0 }, { row: Math.max(rows.length - 1, 0), col: cols.length - 1 }, false));
-    const arrow = ARROWS[key];
-    if (arrow)
-      return done(() => move(...arrow, e.shiftKey));
-    if (key === "F2")
-      return done(() => startEditWithValue());
-    if (key === "Delete" || key === "Backspace")
-      return done(clear);
-    if (key === " " && cols[from.col].bool)
-      return done(tick);
-  };
-  const startEditWithValue = () => {
-    const c = cols[from.col];
-    const choices = c.key === "type" ? o.types : c.choices ?? [];
-    startEdit(c.bool || choices.length || c.key === "passengers" ? undefined : textOf(from.row, from.col));
-  };
-  editor.oninput = () => {
-    if (editing)
-      return;
-    editing = true;
-    sheet.classList.add("editing");
-    to = from;
-    paint();
-    editor.inputMode = "text";
-  };
-  editor.oncut = (e) => {
-    if (editing)
-      return;
-    e.preventDefault();
-    e.clipboardData?.setData("text/plain", selectedText());
-    clear();
-  };
-  editor.oncopy = (e) => {
-    if (editing)
-      return;
-    e.preventDefault();
-    e.clipboardData?.setData("text/plain", selectedText());
-  };
-  editor.onpaste = (e) => {
-    const text = e.clipboardData?.getData("text/plain") ?? "";
-    if (editing && !/[\t\n]/.test(text))
-      return;
-    e.preventDefault();
-    endEdit(false);
-    if (text)
-      paste(text);
-  };
-  editor.onblur = () => {
-    endEdit(true);
-    sheet.classList.remove("focused");
-  };
-  editor.onfocus = () => sheet.classList.add("focused");
-  const cellOf = (target) => {
-    if (target instanceof Element && target.closest("button"))
-      return null;
-    const el = target instanceof Element ? target.closest("td, th") : null;
+  const placeOf = (target) => {
+    const el = target.closest("td, th");
     const tr = el?.parentElement;
     if (!el || !(tr instanceof HTMLTableRowElement) || !table.contains(el))
       return null;
-    const head = tr.parentElement === table.tHead;
-    if (head)
+    if (tr.parentElement === table.tHead)
       return el.cellIndex ? { row: 0, col: el.cellIndex - 1, head: "col" } : null;
     return el.cellIndex ? { row: tr.sectionRowIndex, col: el.cellIndex - 1 } : { row: tr.sectionRowIndex, col: 0, head: "row" };
   };
-  const press = (at, extend) => {
-    endEdit(true);
-    const end = {
-      row: at.head === "col" ? Math.max(rows.length - 1, 0) : at.row,
-      col: at.head === "row" ? cols.length - 1 : at.col
-    };
-    select(extend ? from : at, end, false);
-    focus();
-  };
-  let dragging = false;
-  table.onpointerdown = (e) => {
-    if (e.pointerType !== "mouse" || e.button)
-      return;
-    const at = cellOf(e.target);
-    if (!at)
-      return;
-    e.preventDefault();
-    press(at, e.shiftKey);
-    dragging = !at.head;
-  };
-  table.onmousedown = (e) => e.preventDefault();
-  table.onpointermove = (e) => {
-    if (!dragging)
-      return;
-    if (!(e.buttons & 1)) {
-      dragging = false;
-      return;
-    }
-    const at = cellOf(document.elementFromPoint(e.clientX, e.clientY));
-    if (at && !at.head && (at.row !== to.row || at.col !== to.col))
-      select(from, at, false);
-  };
-  table.ondblclick = (e) => {
-    const at = cellOf(e.target);
-    if (at && !at.head)
-      startEditWithValue();
-  };
-  let tapped = false;
-  table.addEventListener("pointerup", (e) => tapped = e.pointerType !== "mouse");
-  table.onclick = (e) => {
-    if (!tapped)
-      return;
-    tapped = false;
-    const at = cellOf(e.target);
-    if (!at)
-      return;
-    const again = !at.head && sheet.classList.contains("focused") && at.row === from.row && at.col === from.col;
-    if (again)
-      startEditWithValue();
-    else
-      press(at, false);
-  };
-  editor.ondblclick = () => {
-    if (!editing)
-      startEditWithValue();
-  };
+  draw();
+  const cells = grid = cellGrid({
+    host: sheet,
+    table,
+    size: () => ({ rows: count(), cols: cols.length, filled: rows.length }),
+    td: ({ row, col }) => table.tBodies[0]?.rows[row]?.cells[col + 1],
+    placeOf,
+    label: ({ row, col }) => `${o.title}第 ${row + 1} 列 ${cols[col].label}`,
+    text: ({ row, col }) => textOf(row, col),
+    editor: editorOf,
+    paint: paintCells,
+    write: ({ row, col }, text) => {
+      const c = cols[col];
+      const read = readCell(c, text, o.types);
+      if ("error" in read)
+        o.note(`第 ${row + 1} 列：${read.error}`);
+      else {
+        o.note("");
+        if (read.value || rows[row])
+          change(() => setCell(rowAt(row), c.key, read.value));
+      }
+      draw();
+    },
+    tick: (a) => {
+      const picked = [];
+      for (let row = a.top;row <= a.bottom; row++)
+        for (let col = a.left;col <= a.right; col++)
+          if (cols[col].bool)
+            picked.push([row, cols[col].key]);
+      const on = !picked.every(([row, key]) => rows[row]?.[key]);
+      change(() => picked.forEach(([row, key]) => setCell(rowAt(row), key, on)));
+      draw();
+    },
+    clear: (a) => {
+      change(() => {
+        for (const row of rows.slice(a.top, a.bottom + 1))
+          for (let col = a.left;col <= a.right; col++)
+            delete row[cols[col].key];
+      });
+      o.note("");
+      draw();
+    },
+    paste: (a, texts) => {
+      let done = { rows: 0, columns: 0, errors: [] };
+      change(() => {
+        done = pasteTable(rows, cols, texts, { row: a.top, col: a.left }, o.types, o.blank);
+      });
+      o.note(done.errors.length ? [`有 ${done.errors.length} 格沒有貼上：`, ...done.errors.slice(0, 10)].join(`
+`) : "");
+      draw();
+      return done.rows ? {
+        top: a.top,
+        left: a.left,
+        bottom: a.top + done.rows - 1,
+        right: a.left + Math.max(done.columns, 1) - 1
+      } : null;
+    },
+    refused: (why) => o.note(why)
+  }, { from: { row: 0, col: 0 }, to: { row: 0, col: 0 } });
+  cells.paint();
   const removeRow = (row) => {
-    endEdit(true);
+    cells.endEdit(true);
     change(() => rows.splice(row, 1));
     draw();
-    select({ row, col: 0 }, undefined, false);
-    focus();
+    cells.select({ row, col: 0 }, undefined, false);
+    cells.focus();
     o.deleted(`第 ${row + 1} 列`);
   };
   const addRow = iconButtonText("plus", o.add, () => {
-    endEdit(true);
+    cells.endEdit(true);
     const last = rows.findLastIndex((r) => !isBlankRow(r));
     change(() => rows.splice(last + 1, 1, o.fresh()));
     draw();
     const lead = cols.findIndex((c) => c.key === "name" || c.key === "driver");
-    select({ row: last + 1, col: Math.max(0, lead) });
-    focus();
+    cells.select({ row: last + 1, col: Math.max(0, lead) });
+    cells.focus();
   });
-  draw();
-  new ResizeObserver(() => paint()).observe(table);
   return {
     el: h("div", {}, sheet, h("div", { class: "row tight" }, addRow)),
-    at: () => sheet.classList.contains("focused") ? { row: from.row, key: cols[from.col].key } : undefined,
+    at: () => {
+      const at = sheet.classList.contains("focused") && cells.selection();
+      return at ? { row: at.from.row, key: cols[at.from.col].key } : undefined;
+    },
     goTo: (row, key) => {
-      select({
-        row,
-        col: Math.max(0, cols.findIndex((c) => c.key === key))
-      });
-      focus();
+      const col = cols.findIndex((c) => c.key === key);
+      cells.select({ row, col: Math.max(0, col) });
+      cells.focus();
     }
   };
 }
@@ -27457,14 +27572,19 @@ function tripGaps(groups) {
       });
   return gaps;
 }
-function riderGaps(groups) {
+function riderGaps(groups, all = groups) {
   const gaps = [];
+  const guests = all.map((g) => {
+    const own = new Set(g.participants.map((p) => cleanName(p.name)));
+    const named = (trips) => trips.flatMap((t) => [t.driver, ...splitPassengers(t.passengers).names]).map(cleanName).filter((n) => !own.has(n));
+    return { id: g.id, in: named(g.arrivals), out: named(g.departures) };
+  });
   for (const g of groups)
     for (const [direction, trips] of [
       ["in", g.arrivals],
       ["out", g.departures]
     ]) {
-      const riding = new Set;
+      const riding = new Set(guests.flatMap((x) => x.id === g.id ? [] : x[direction]));
       let counted = false;
       for (const t of trips) {
         riding.add(cleanName(t.driver));
