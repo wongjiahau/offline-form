@@ -5,7 +5,7 @@
     <!-- 'none' for everything but this script and the two font files: the browser itself refuses any upload -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'sha256-sBBlmfBBunUdHsSQeKO7DyBmSFPDnyO4mzhlHfJpcsQ='; style-src 'unsafe-inline'; img-src data:; font-src 'self'; base-uri 'none'; form-action 'none'"
+      content="default-src 'none'; script-src 'sha256-1XDKavFMY1CEM2Kip71BC8O5dkrszaiYvr4Jg+HFFmw='; style-src 'unsafe-inline'; img-src data:; font-src 'self'; base-uri 'none'; form-action 'none'"
     />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="referrer" content="no-referrer" />
@@ -160,8 +160,11 @@
       .ms-list input.ms-filter {
         flex: none;
         width: 100%;
-        padding: 6px 0 6px 8px;
+        padding: 6px 8px;
         font-size: 14px;
+      }
+      .ms-list .search-field {
+        flex: none;
       }
       .ms-options {
         flex: 1 1 auto;
@@ -2722,6 +2725,22 @@ function fitRow(row, cols) {
 }
 var isBlankRow = (row) => !Object.entries(row).some(([k, v]) => k !== "type" && (v === true || String(v).trim()));
 
+// src/search-field.ts
+function searchField(input) {
+  const clear = h("button", {
+    type: "button",
+    class: "search-clear",
+    "aria-label": "清除搜尋",
+    onMousedown: (ev) => ev.preventDefault(),
+    onClick: () => {
+      input.value = "";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.focus();
+    }
+  }, icon("close"));
+  return h("span", { class: "search-field" }, input, clear);
+}
+
 // src/multiselect.ts
 function multiselect(opts) {
   const key = opts.key ?? ((v) => v);
@@ -2747,7 +2766,7 @@ function multiselect(opts) {
     "aria-multiselectable": "true",
     "aria-label": `${opts.label} 選項`
   });
-  const list = h("div", { class: "dd-list ms-list" }, filter, options);
+  const list = h("div", { class: "dd-list ms-list" }, searchField(filter), options);
   const wrap = h("div", { class: "dd ms" }, button);
   const paint = () => {
     if (opts.face) {
